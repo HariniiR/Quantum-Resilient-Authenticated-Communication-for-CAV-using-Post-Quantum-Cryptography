@@ -1,5 +1,5 @@
 # Quantum-Resilient Authenticated Communication for Connected Autonomous Vehicles
-
+Project Report: 
 Final Year Project, Department of Information Technology, College of Engineering Guindy.
 Harini R, Ananyalakshmi VK, Adhithya K, Ratish SA. Guide: Dr. Vijayalakshmi M.
 
@@ -48,6 +48,8 @@ Open `results/viewer.html` in any browser to watch the simulation. For a guided 
 script are in [`docs/06-RUNNING-AND-DEMO.md`](docs/06-RUNNING-AND-DEMO.md).
 
 ---
+## Overall Architecture
+<img width="1638" height="911" alt="image" src="https://github.com/user-attachments/assets/2429fb0d-5850-4ff7-9967-be5f59e0c915" />
 
 ## Layout
 
