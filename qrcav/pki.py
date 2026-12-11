@@ -45,8 +45,6 @@ DEFAULT_VALIDITY_S = 365 * 24 * 3600
 # ML-KEM public parameters published by the TA (FIPS 203, Table 2). These are
 # fixed by the standard; publishing them is informational.
 MLKEM_PARAMS = {
-    "ML-KEM-512": {"n": 256, "q": 3329, "k": 2, "eta1": 3, "eta2": 2},
-    "ML-KEM-768": {"n": 256, "q": 3329, "k": 3, "eta1": 2, "eta2": 2},
     "ML-KEM-1024": {"n": 256, "q": 3329, "k": 4, "eta1": 2, "eta2": 2},
 }
 
@@ -242,7 +240,7 @@ class Identity:
     def save(self, path: Path) -> None:
         d = {
             "id": self.id, "role": self.role, "suite": self.suite.name,
-            "backend": self.suite.backend, "pk": self.pk,
+            "pk": self.pk,
             "sk": self.suite.sig.sk_to_bytes(self.sk),
             "cert": self.cert.encode() if self.cert else None,
             "ta_pk": self.anchor.ta_pk if self.anchor else None,
@@ -253,8 +251,7 @@ class Identity:
     @classmethod
     def load(cls, path: Path) -> "Identity":
         d = codec.decode_dict(path.read_bytes())
-        backend = d["backend"] if d["backend"] in ("openssl", "pure") else "auto"
-        suite = get_suite(d["suite"], backend)
+        suite = get_suite(d["suite"])
         ident = cls(d["id"], d["role"], suite, suite.sig.sk_from_bytes(d["sk"]), d["pk"])
         if d["cert"] and d["ta_pk"]:
             ident.cert = Certificate.decode(d["cert"])

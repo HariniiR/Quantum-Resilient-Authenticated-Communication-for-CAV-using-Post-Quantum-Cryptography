@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import codec
+from ..certcache import CertCache
 from ..crypto.suites import get_suite
 from ..handshake import HandshakeError
 from ..net.secure import ChannelClosed, SecureChannel, plain_request, secure_connect, start_secure_server
@@ -31,8 +32,8 @@ def load_config(path: str | Path) -> dict:
     cfg = json.loads(Path(path).read_text())
     cfg.setdefault("run_dir", "run")
     cfg.setdefault("suite", "DECK")
-    cfg.setdefault("backend", "auto")
     cfg.setdefault("host", "127.0.0.1")
+    cfg.setdefault("cert_cache", True)
     return cfg
 
 
@@ -85,13 +86,17 @@ class NodeBase:
         self.me_cfg = self.entities.get(node_id, {})
         self.host = cfg["host"]
         self.run_dir = Path(cfg["run_dir"])
-        self.suite = get_suite(cfg["suite"], cfg["backend"])
+        self.suite = get_suite(cfg["suite"])
         self.log = NodeLogger(node_id, self.ROLE, self.run_dir / "logs")
         self.identity: Identity | None = None
         self.channels: dict[str, SecureChannel] = {}
         self._connecting: dict[str, asyncio.Lock] = {}
         self.t0 = time.time()
         self.stopping = False
+        # certificate cache (qrcav/certcache.py); off with "cert_cache": false
+        self.cert_cache: CertCache | None = CertCache() if cfg.get("cert_cache", True) else None
+        # QRCAV_TRACE=1: print every record sent and received (for terminal demos)
+        self.trace_on = os.environ.get("QRCAV_TRACE") == "1"
 
     # -- bootstrap: preparation + registration phases -------------------------
 
@@ -135,6 +140,38 @@ class NodeBase:
             except (ConnectionError, OSError, ChannelClosed, asyncio.TimeoutError):
                 await asyncio.sleep(0.2)
         raise SystemExit(f"{self.id}: TA unreachable")
+
+    async def resolve_cert(self, ref: bytes) -> bytes | None:
+        """Edge-directory lookup of a certificate by reference (served by the TA here)."""
+        resp = await self._ta_call({"op": "cert", "ref": ref})
+        return resp.get("cert") if resp.get("ok") else None
+
+    async def preload_certs(self, role: str, expected: int, wait_s: float = 5.0) -> int:
+        """
+        Pre-distribution: fetch the certificates of all entities with `role`
+        (RSUs, for vehicles), as a deployment would ship them with the CRL.
+        Each one is verified against pk_TA before it is cached.
+        """
+        if self.cert_cache is None:
+            return 0
+        deadline = time.time() + wait_s
+        got = 0
+        while True:
+            resp = await self._ta_call({"op": "certs"})
+            got = 0
+            for raw in resp.get("certs", []):
+                try:
+                    cert = Certificate.decode(raw)
+                except ValueError:
+                    continue
+                if cert.role == role and self.identity.anchor.verify_cert(cert):
+                    self.cert_cache.put(raw, cert.id)
+                    got += 1
+            if got >= expected or time.time() > deadline:
+                break
+            await asyncio.sleep(0.2)
+        self.log("certs-preloaded", f"pre-loaded {got} {role} certificates", role=role, count=got)
+        return got
 
     async def refresh_crl(self) -> None:
         try:
@@ -183,8 +220,9 @@ class NodeBase:
                 try:
                     host, port = self.addr(peer_id)
                     ch = await secure_connect(host, port, self.identity, expected_role=role,
-                                              expected_id=peer_id)
+                                              expected_id=peer_id, cache=self.cert_cache)
                     self._log_handshake(ch, "initiator")
+                    self._attach_trace(ch)
                     self.channels[peer_id] = ch
                     asyncio.ensure_future(self._reader(ch))
                     return ch
@@ -197,12 +235,64 @@ class NodeBase:
 
     def _log_handshake(self, ch: SecureChannel, side: str) -> None:
         s = ch.session
+        cc = s.cert_cache
+        refs = [w for w, k in (("client", "client_ref"), ("server", "server_ref")) if cc.get(k)]
+        note = ""
+        if cc.get("retry"):
+            note = ", cert ref unknown -> HelloRetry"
+        elif refs:
+            note = f", cached cert: {' + '.join(refs)}"
         self.log(
             "handshake", f"secure session with {ch.peer_id} ({ch.peer_role}) as {side}: "
-            f"{s.handshake_bytes} B in 4 flights, {s.elapsed_ms:.1f} ms",
+            f"{s.handshake_bytes} B in {len(s.flight_sizes)} flights{note}, {s.elapsed_ms:.1f} ms",
             peer=ch.peer_id, side=side, bytes=s.handshake_bytes, ms=s.elapsed_ms,
-            crypto_ms=s.crypto_ms, flights=s.flight_sizes,
+            crypto_ms=s.crypto_ms, flights=s.flight_sizes, cert_cache=cc,
         )
+
+    def _attach_trace(self, ch: SecureChannel) -> None:
+        """With QRCAV_TRACE=1, log the handshake flights and every record on this channel."""
+        if not self.trace_on:
+            return
+        s = ch.session
+        flights = ", ".join(f"{k} {v} B" for k, v in s.flight_sizes.items())
+        mine = "k_c2s" if s.is_client else "k_s2c"
+        self.log("trace", f"   flights: {flights}")
+        self.log("trace", f"   ML-KEM shared secret -> HKDF -> session keys ({mine} {s.sender.key[:4].hex()}..., "
+                          f"transcript {s.t_hash[:4].hex()}...)")
+        ch.trace = lambda d, obj, rec, ch=ch: self._trace(ch, d, obj, rec)
+
+    def _trace(self, ch: SecureChannel, direction: str, obj: Any, rec: bytes) -> None:
+        ctr = int.from_bytes(rec[:8], "big") if len(rec) >= 8 else -1
+        wire = f"record ctr {ctr}, {len(rec)} B, ciphertext {rec[8:16].hex()}..."
+        if direction == "drop":
+            self.log("trace", f"<- {ch.peer_id:<7} DROPPED ({wire}): tag check failed or replayed")
+            return
+        t = obj.get("type", "?") if isinstance(obj, dict) else "?"
+        keys = ("seq", "event_id", "msg_id", "src", "dst", "kind", "text", "b_id")
+        shown = obj
+        if isinstance(obj, dict) and isinstance(obj.get("event") or obj.get("record"), dict):
+            shown = obj.get("event") or obj.get("record")      # an event wrapped by the RSU / MEC
+        info = " ".join(f"{k}={shown[k]!r}" if k == "text" else f"{k}={shown[k]}"
+                        for k in keys if isinstance(shown, dict) and k in shown)
+        if isinstance(obj, dict) and "reporter_cert" in obj:
+            info += " +reporter certificate"
+        if t == "cons":                       # show the signed consensus message inside
+            try:
+                env = codec.decode(obj["raw"])
+                body = env.get("body", {})
+                t = env.get("t", "cons")
+                parts = [f"signed by {env.get('from')}"]
+                for k in ("v", "n", "txn_id", "B_ID"):
+                    if k in body:
+                        parts.append(f"{k}={body[k]}")
+                if t == "COMMIT" and "block" in body:
+                    parts.append("carries the certified block")
+                info = " ".join(parts)
+            except Exception:
+                pass
+        arrow = "->" if direction == "send" else "<-"
+        verb = "encrypted" if direction == "send" else "decrypted OK"
+        self.log("trace", f"{arrow} {ch.peer_id:<7} {t:<11} {info}   [{wire} {verb}]")
 
     async def _reader(self, ch: SecureChannel) -> None:
         try:
@@ -222,6 +312,7 @@ class NodeBase:
 
     async def _on_inbound(self, ch: SecureChannel) -> None:
         self._log_handshake(ch, "responder")
+        self._attach_trace(ch)
         old = self.channels.get(ch.peer_id)
         if old is not None and old is not ch:
             old.close()
@@ -235,8 +326,9 @@ class NodeBase:
         def rejected(peer: str) -> None:
             self.log("handshake-rejected", f"rejected handshake from {peer}", peer=peer)
 
-        self._server = await start_secure_server(self.host, port, self.identity, self.ALLOWED_PEERS,
-                                                 self._on_inbound, rejected)
+        self._server = await start_secure_server(
+            self.host, port, self.identity, self.ALLOWED_PEERS, self._on_inbound, rejected,
+            cert_cache=self.cert_cache, resolver=self.resolve_cert if self.cert_cache is not None else None)
 
     async def send(self, peer_id: str, obj: Any) -> bool:
         ch = await self.connect(peer_id)

@@ -1,0 +1,11 @@
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lrrrrrr}
+\toprule
+Suite & KEM keygen & encaps & decaps & sign & sign p99 & verify \\
+\midrule
+Classical & 0.024 & 0.12 & 0.091 & 0.031 & 0.072 & 0.12 \\
+DECK & 0.23 & 0.067 & 0.052 & 1.28 & 4.38 & 0.23 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\par\smallskip{\footnotesize Mean of 200 runs after warm-up, in ms. All operations use OpenSSL through the \texttt{cryptography} library.}

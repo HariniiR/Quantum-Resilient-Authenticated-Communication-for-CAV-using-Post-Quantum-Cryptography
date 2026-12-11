@@ -49,7 +49,9 @@ def build_report(config_path: str) -> dict:
     rep["handshake_ms"] = [r["ms"] for r in hs]
     rep["handshake_bytes"] = sorted({r["bytes"] for r in hs})
     rep["handshake_rejected"] = len(all_ev("handshake-rejected"))
-    rep["beacons_received"] = sum(sum(r["counts"].values()) for r in all_ev("beacon-stats"))
+    # each RSU logs a running total every 5 s, so take each RSU's latest total
+    rep["beacons_received"] = sum(sum(recs[-1]["counts"].values()) for recs in
+                                  (ev(n, "beacon-stats") for n in logs) if recs)
     alerts = all_ev("alert")
     rep["alert_latency_ms"] = [r["latency_ms"] for r in alerts]
     rep["alerts_delivered"] = len(alerts)
@@ -64,7 +66,7 @@ def build_report(config_path: str) -> dict:
     rep["handover"] = [(r["node"], r["old"], r["new"], r["ok"]) for r in all_ev("handover")]
 
     # ledgers: every node's copy must be a prefix of the longest, and verify from genesis
-    suite = get_suite(cfg["suite"], cfg["backend"])
+    suite = get_suite(cfg["suite"])
     pub = codec.decode((run / "ta_public.bin").read_bytes()) if (run / "ta_public.bin").exists() else {}
     d = Directory(suite, pub.get("ta_pk"))
     db = run / "ta_registry.db"

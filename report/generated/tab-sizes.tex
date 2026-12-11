@@ -1,0 +1,10 @@
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lllrrrrrrrrr}
+\toprule
+Suite & KEM & Signature & pk$_\text{KEM}$ & sig & cert & bytes & frames & air (ms) & cached & frames & saving \\
+\midrule
+Classical & ECDH-P256 & ECDSA-P256 & 65 & 70 & 229 & 1{,}043 & 4 & 2.05 & 691 & 4 & 33.7\,\% \\
+DECK & ML-KEM-1024 & ML-DSA-65 & 1{,}568 & 3{,}309 & 5{,}355 & 20{,}779 & 17 & 30.5 & 10{,}173 & 10 & 51.0\,\% \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
