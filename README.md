@@ -81,45 +81,6 @@ cavpqc/, demo.py, handshake.py, run_evaluation.py, why_composition_matters.py
 
 ---
 
-## What changed since Review 1
-
-| Area | Review 1 | Now |
-|---|---|---|
-| Cryptography library | pure Python (not constant-time) | native OpenSSL (constant-time, ~1 ms per ML-DSA-65 signature) |
-| Registration | HMAC-style token checked online by the TA | ML-DSA certificates (role, serial, validity) checked offline; proof of possession; signed CRL |
-| Handshake | server-only signature; keys compared in memory | ClientHello, then mutual signatures and encrypted Finished messages in both directions |
-| Records | sequential nonce | `<ctr, ct, tag>`, data counter from 1, 64-record replay window |
-| Topology | function calls in one process | 19 processes over TCP; MEC criticality routing; V2V via RSUs; cloud path |
-| Consensus | no view change; textbook PBFT baseline only counted messages | full view change; certified blocks; a PBFT baseline that runs with real signatures |
-| Simulation | analytic 802.11p model, SUMO planned | ns-3 802.11p, mobility, handover, EDCA, fragmentation |
-| Handshake size | 6,494 B counted (certificates left out) | 20,779 B full; 10,173 B with certificate caching |
-| Tests | none | 55, including a multi-process run |
-
-## Corrections to the Review 1 design
-
-Details in [`docs/05-SYSTEM-DESIGN.md`](docs/05-SYSTEM-DESIGN.md) §4.
-
-- **F1:** The transcript is never initialised. Fixed with a ClientHello carrying
-  a fresh nonce and timestamp.
-- **F2:** Only the server signs, so a copied vehicle certificate is enough to
-  impersonate that vehicle. Fixed with a client signature.
-- **F3:** Finished uses counter 0 and the data counter's start is unspecified,
-  which risks AES-GCM nonce reuse. Data now starts at 1.
-- **F4:** Slide 15's ML-KEM key generation is shown incorrectly (`e` is not
-  part of the decapsulation key).
-- **F5:** The certificate binds no role or validity period.
-- **F6:** There is no downgrade protection.
-- **F7:** Abort reasons are not made uniform.
-- **Naming:** the KDF is named three different ways on the slides; the code
-  uses HKDF-SHA3-256 throughout.
-
-The base paper's own defects D1–D5 (signing with a KEM, a circular shared
-secret, hashing a value against itself, key escrow, Fabric not supporting PBFT)
-are documented in `docs/05-SYSTEM-DESIGN.md` and the report (chapter 4). New design decisions
-where the paper is undefined are numbered D6–D9 in `docs/05`.
-
----
-
 ## Headline results
 
 Measured on a 2-core cloud VM; your laptop will differ in absolute numbers,
